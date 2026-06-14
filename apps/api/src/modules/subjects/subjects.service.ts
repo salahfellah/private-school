@@ -1,0 +1,202 @@
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { AuditService } from '../../core/audit.service';
+import { PrismaService } from '../../core/prisma.service';
+
+@Injectable()
+export class SubjectsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  async list(schoolId: string) {
+    const subjects = await this.prisma.subject.findMany({
+      where: { schoolId, deletedAt: null },
+      orderBy: { name: 'asc' },
+      include: {
+        headTeacher: true,
+        groups: {
+          where: { deletedAt: null },
+          orderBy: { name: 'asc' },
+          include: {
+            defaultRoom: true,
+            enrollments: {
+              where: { status: 'ACTIVE', deletedAt: null },
+              include: { student: true },
+            },
+          },
+        },
+      },
+    });
+    return subjects.map((s) => ({
+      id: s.id,
+      name: s.name,
+      code: s.code,
+      color: s.color,
+      icon: s.icon,
+      monthlyFee: Number(s.monthlyFee),
+      levelLabel: s.levelLabel,
+      headTeacherId: s.headTeacherId,
+      headTeacherName: s.headTeacher ? `${s.headTeacher.title || ''} ${s.headTeacher.lastName}`.trim() : null,
+      studentCount: new Set(s.groups.flatMap((g) => g.enrollments.map((e) => e.studentId))).size,
+      groups: s.groups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        sessionsPerWeek: g.sessionsPerWeek,
+        capacity: g.capacity,
+        monthlyFee: Number(g.monthlyFee ?? s.monthlyFee),
+        roomCode: g.defaultRoom?.code || null,
+        defaultRoomId: g.defaultRoomId,
+        studentCount: g.enrollments.length,
+        students: g.enrollments.slice(0, 4).map((e) => ({
+          id: e.student.id,
+          name: `${e.student.firstName} ${e.student.lastName}`,
+          color: e.student.color,
+        })),
+      })),
+    }));
+  }
+
+  async createSubject(schoolId: string, actorId: string, dto: any) {
+    const dup = await this.prisma.subject.findFirst({
+      where: { schoolId, code: dto.code.toUpperCase(), deletedAt: null },
+    });
+    if (dup) throw new ConflictException('Ce code de matière existe déjà.');
+    const s = await this.prisma.subject.create({
+      data: {
+        schoolId,
+        name: dto.name,
+        code: dto.code.toUpperCase(),
+        color: dto.color || '#6366f1',
+        icon: dto.icon,
+        monthlyFee: dto.monthlyFee,
+        levelLabel: dto.levelLabel,
+        headTeacherId: dto.headTeacherId,
+        createdBy: actorId,
+      },
+    });
+    this.audit.log({ schoolId, actorId, action: 'subject.create', entityType: 'Subject', entityId: s.id, after: dto });
+    return s;
+  }
+
+  async updateSubject(schoolId: string, actorId: string, id: string, dto: any) {
+    const before = await this.prisma.subject.findFirst({ where: { id, schoolId, deletedAt: null } });
+    if (!before) throw new NotFoundException('Matière introuvable.');
+    const s = await this.prisma.subject.update({
+      where: { id },
+      data: {
+        name: dto.name,
+        code: dto.code?.toUpperCase(),
+        color: dto.color,
+        monthlyFee: dto.monthlyFee,
+        levelLabel: dto.levelLabel,
+        headTeacherId: dto.headTeacherId,
+        updatedBy: actorId,
+      },
+    });
+    this.audit.log({ schoolId, actorId, action: 'subject.update', entityType: 'Subject', entityId: id, before, after: dto });
+    return s;
+  }
+
+  /** Deletes subject + its groups; enrollments in those groups are withdrawn. */
+  async deleteSubject(schoolId: string, actorId: string, id: string) {
+    const subject = await this.prisma.subject.findFirst({
+      where: { id, schoolId, deletedAt: null },
+      include: { groups: { where: { deletedAt: null } } },
+    });
+    if (!subject) throw new NotFoundException('Matière introuvable.');
+    await this.prisma.$transaction(async (tx) => {
+      const groupIds = subject.groups.map((g) => g.id);
+      await tx.enrollment.updateMany({
+        where: { groupId: { in: groupIds }, status: 'ACTIVE', deletedAt: null },
+        data: { status: 'WITHDRAWN', withdrawnAt: new Date(), updatedBy: actorId },
+      });
+      await tx.scheduleSlot.updateMany({
+        where: { groupId: { in: groupIds }, deletedAt: null },
+        data: { deletedAt: new Date(), updatedBy: actorId },
+      });
+      await tx.group.updateMany({
+        where: { id: { in: groupIds } },
+        data: { deletedAt: new Date(), updatedBy: actorId },
+      });
+      await tx.subject.update({ where: { id }, data: { deletedAt: new Date(), updatedBy: actorId } });
+    });
+    this.audit.log({ schoolId, actorId, action: 'subject.delete', entityType: 'Subject', entityId: id, before: subject });
+    return { ok: true };
+  }
+
+  async createGroup(schoolId: string, actorId: string, subjectId: string, dto: any) {
+    const subject = await this.prisma.subject.findFirst({ where: { id: subjectId, schoolId, deletedAt: null } });
+    if (!subject) throw new NotFoundException('Matière introuvable.');
+    const dup = await this.prisma.group.findFirst({ where: { subjectId, name: dto.name, deletedAt: null } });
+    if (dup) throw new ConflictException('Ce nom de groupe existe déjà pour cette matière.');
+    const g = await this.prisma.group.create({
+      data: {
+        schoolId,
+        subjectId,
+        name: dto.name,
+        sessionsPerWeek: dto.sessionsPerWeek ?? 2,
+        capacity: dto.capacity,
+        monthlyFee: dto.monthlyFee,
+        defaultRoomId: dto.defaultRoomId,
+        createdBy: actorId,
+      },
+    });
+    this.audit.log({ schoolId, actorId, action: 'group.create', entityType: 'Group', entityId: g.id, after: dto });
+    return g;
+  }
+
+  async updateGroup(schoolId: string, actorId: string, id: string, dto: any) {
+    const before = await this.prisma.group.findFirst({ where: { id, schoolId, deletedAt: null } });
+    if (!before) throw new NotFoundException('Groupe introuvable.');
+    const g = await this.prisma.group.update({
+      where: { id },
+      data: {
+        name: dto.name,
+        sessionsPerWeek: dto.sessionsPerWeek,
+        capacity: dto.capacity,
+        monthlyFee: dto.monthlyFee,
+        defaultRoomId: dto.defaultRoomId,
+        updatedBy: actorId,
+      },
+    });
+    this.audit.log({ schoolId, actorId, action: 'group.update', entityType: 'Group', entityId: id, before, after: dto });
+    return g;
+  }
+
+  async deleteGroup(schoolId: string, actorId: string, id: string) {
+    const group = await this.prisma.group.findFirst({ where: { id, schoolId, deletedAt: null } });
+    if (!group) throw new NotFoundException('Groupe introuvable.');
+    await this.prisma.$transaction(async (tx) => {
+      await tx.enrollment.updateMany({
+        where: { groupId: id, status: 'ACTIVE', deletedAt: null },
+        data: { status: 'WITHDRAWN', withdrawnAt: new Date(), updatedBy: actorId },
+      });
+      await tx.scheduleSlot.updateMany({
+        where: { groupId: id, deletedAt: null },
+        data: { deletedAt: new Date(), updatedBy: actorId },
+      });
+      await tx.group.update({ where: { id }, data: { deletedAt: new Date(), updatedBy: actorId } });
+    });
+    this.audit.log({ schoolId, actorId, action: 'group.delete', entityType: 'Group', entityId: id, before: group });
+    return { ok: true };
+  }
+
+  async roster(schoolId: string, groupId: string) {
+    const enrollments = await this.prisma.enrollment.findMany({
+      where: { groupId, schoolId, status: 'ACTIVE', deletedAt: null },
+      include: { student: true },
+      orderBy: { student: { lastName: 'asc' } },
+    });
+    return enrollments.map((e) => ({
+      enrollmentId: e.id,
+      studentId: e.student.id,
+      firstName: e.student.firstName,
+      lastName: e.student.lastName,
+      matricule: e.student.matricule,
+      color: e.student.color,
+      sessionsRemaining: e.sessionsRemaining,
+      paymentStatus: e.student.paymentStatus,
+    }));
+  }
+}

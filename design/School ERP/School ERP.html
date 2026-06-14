@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lycée Al-Farabi — Système de Gestion</title>
+  <script src="https://unpkg.com/@tailwindcss/browser@4"></script>
+  <style type="text/tailwindcss">
+    @theme {
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --color-background: oklch(0.98 0.001 0);
+      --color-foreground: oklch(0.15 0.01 0);
+      --color-card: oklch(1 0 0);
+      --color-card-foreground: oklch(0.15 0.01 0);
+      --color-popover: oklch(1 0 0);
+      --color-popover-foreground: oklch(0.15 0.01 0);
+      --color-primary: oklch(0.3 0.11 264);
+      --color-primary-foreground: oklch(0.98 0 0);
+      --color-secondary: oklch(0.95 0.008 0);
+      --color-secondary-foreground: oklch(0.3 0.11 264);
+      --color-muted: oklch(0.94 0.002 0);
+      --color-muted-foreground: oklch(0.5 0.02 0);
+      --color-accent: oklch(0.25 0.08 264);
+      --color-accent-foreground: oklch(0.98 0 0);
+      --color-destructive: oklch(0.58 0.22 25);
+      --color-border: oklch(0.92 0.003 0);
+      --color-input: oklch(0.96 0.002 0);
+      --color-ring: oklch(0.3 0.11 264);
+      --color-status-red: oklch(0.58 0.22 25);
+      --color-status-yellow: oklch(0.77 0.15 80);
+      --color-status-green: oklch(0.55 0.16 142);
+      --color-status-partial: oklch(0.64 0.14 264);
+      --color-chart-1: oklch(0.3 0.11 264);
+      --color-chart-2: oklch(0.58 0.22 25);
+      --color-chart-3: oklch(0.55 0.16 142);
+      --color-chart-4: oklch(0.77 0.15 80);
+      --color-chart-5: oklch(0.5 0.02 0);
+      --color-sidebar: oklch(0.99 0.001 0);
+      --color-sidebar-foreground: oklch(0.15 0.01 0);
+      --color-sidebar-primary: oklch(0.3 0.11 264);
+      --color-sidebar-primary-foreground: oklch(0.98 0 0);
+      --color-sidebar-accent: oklch(0.94 0.002 0);
+      --color-sidebar-accent-foreground: oklch(0.3 0.11 264);
+      --color-sidebar-border: oklch(0.92 0.003 0);
+      --radius: 0.5rem;
+    }
+  </style>
+  <style>
+    html, body, #root { height: 100%; }
+    body { margin: 0; background: var(--color-background); color: var(--color-foreground); }
+  </style>
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel" src="icons.jsx"></script>
+  <script type="text/babel" src="components.jsx"></script>
+  <script type="text/babel" src="screens-a.jsx"></script>
+  <script type="text/babel" src="screens-b.jsx"></script>
+  <script type="text/babel">
+    const { useState } = React;
+
+    function App() {
+      const [currentScreen, setCurrentScreen] = useState('tableau-du-jour');
+      const screens = {
+        'tableau-du-jour': TableauDuJour,
+        'profil-eleve': ProfilEleve,
+        'finance': Finance,
+        'presence': Presence,
+        'eleves': Eleves,
+        'matieres': Matieres,
+        'emploi-du-temps': EmploiDuTemps,
+        'enseignants-salles': EnseignantsSalles,
+        'parametres': Parametres,
+      };
+      const Screen = screens[currentScreen] || TableauDuJour;
+      return (
+        <div className="flex h-screen bg-background">
+          <Sidebar currentScreen={currentScreen} onScreenChange={setCurrentScreen} />
+          <main className="flex-1 flex flex-col overflow-hidden">
+            <Screen />
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>

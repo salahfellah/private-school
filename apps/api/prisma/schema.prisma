@@ -1,0 +1,890 @@
+// ============================================================
+// SCOLARIS ERP — PostgreSQL schema (Prisma 6.x — pin "prisma": "^6"
+// and "@prisma/client": "^6"; validated with `prisma@6 validate`)
+// Multi-tenant: every tenant table carries schoolId.
+// Soft delete + audit columns on every table.
+// Times-of-day = minutes since midnight; dayOfWeek 0=Sunday.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- enums
+
+enum MembershipStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum StudentPaymentStatus {
+  OK
+  PARTIAL
+  UNPAID
+}
+
+enum TeacherStatus {
+  AVAILABLE
+  BUSY
+  ON_LEAVE
+}
+
+enum RoomType {
+  CLASSROOM
+  LAB
+  COMPUTER_LAB
+  GYM
+  OTHER
+}
+
+enum RoomStatus {
+  AVAILABLE
+  OCCUPIED
+  MAINTENANCE
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  SUSPENDED
+  WITHDRAWN
+}
+
+enum SessionStatus {
+  SCHEDULED
+  ONGOING
+  DONE
+  CANCELLED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  ABSENT
+  EXCUSED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  CHEQUE
+  TRANSFER
+  CARD
+}
+
+enum PaymentStatus {
+  COMPLETED
+  REFUNDED
+  VOID
+}
+
+enum PayrollStatus {
+  PENDING
+  APPROVED
+  PAID
+}
+
+enum ReminderChannel {
+  SMS
+  EMAIL
+}
+
+enum ReminderStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+enum NotificationTone {
+  SUCCESS
+  DANGER
+  WARNING
+  INFO
+  NEUTRAL
+}
+
+// ---------------------------------------------------------------- tenancy & identity
+
+model School {
+  id                 String    @id @default(uuid()) @db.Uuid
+  name               String
+  slug               String    @unique
+  type               String? // Lycée, Centre de formation, École primaire…
+  phone              String?
+  email              String?
+  address            String?
+  wilaya             String?
+  logoUrl            String?
+  currency           String    @default("DZD")
+  locale             String    @default("fr")
+  dateFormat         String    @default("DD/MM/YYYY")
+  firstDayOfWeek     Int       @default(0) // 0 = Sunday
+  timezone           String    @default("Africa/Algiers")
+  payrollCoefficient Decimal   @default(1.5) @db.Decimal(6, 3)
+  plan               String    @default("PRO")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  academicYears      AcademicYear[]
+  memberships        Membership[]
+  roles              Role[]
+  students           Student[]
+  guardians          Guardian[]
+  teachers           Teacher[]
+  subjects           Subject[]
+  groups             Group[]
+  rooms              Room[]
+  enrollments        Enrollment[]
+  scheduleSlots      ScheduleSlot[]
+  classSessions      ClassSession[]
+  attendanceRecords  AttendanceRecord[]
+  invoices           Invoice[]
+  payments           Payment[]
+  payrollEntries     PayrollEntry[]
+  paymentReminders   PaymentReminder[]
+  notifications      Notification[]
+  auditLogs          AuditLog[]
+  savedViews         SavedView[]
+  notificationPrefs  UserNotificationSetting[]
+
+  @@map("schools")
+}
+
+model AcademicYear {
+  id        String   @id @default(uuid()) @db.Uuid
+  schoolId  String   @db.Uuid
+  name      String // "2025-2026"
+  startDate DateTime @db.Date
+  endDate   DateTime @db.Date
+  isActive  Boolean  @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school School @relation(fields: [schoolId], references: [id])
+
+  @@unique([schoolId, name])
+  @@index([schoolId, isActive])
+  @@map("academic_years")
+}
+
+model User {
+  id               String    @id @default(uuid()) @db.Uuid
+  email            String    @unique
+  passwordHash     String
+  firstName        String
+  lastName         String
+  phone            String?
+  avatarUrl        String?
+  locale           String    @default("fr")
+  isSuperAdmin     Boolean   @default(false)
+  twoFactorEnabled Boolean   @default(false)
+  twoFactorSecret  String?
+  lastLoginAt      DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  memberships       Membership[]
+  refreshTokens     RefreshToken[]
+  savedViews        SavedView[]
+  notificationPrefs UserNotificationSetting[]
+  studentProfiles   Student[]
+  guardianProfiles  Guardian[]
+  teacherProfiles   Teacher[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String  @id @default(uuid()) @db.Uuid
+  schoolId    String? @db.Uuid // NULL = system role available to all tenants
+  name        String
+  description String?
+  isSystem    Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school      School?          @relation(fields: [schoolId], references: [id])
+  permissions RolePermission[]
+  memberships Membership[]
+
+  @@unique([schoolId, name])
+  @@map("roles")
+}
+
+model Permission {
+  id          String  @id @default(uuid()) @db.Uuid
+  code        String  @unique // "students.create", "finance.payments.record"…
+  module      String // "students", "finance"…
+  description String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String @id @default(uuid()) @db.Uuid
+  roleId       String @db.Uuid
+  permissionId String @db.Uuid
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Membership {
+  id       String           @id @default(uuid()) @db.Uuid
+  userId   String           @db.Uuid
+  schoolId String           @db.Uuid
+  roleId   String           @db.Uuid
+  status   MembershipStatus @default(ACTIVE)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  user   User   @relation(fields: [userId], references: [id])
+  school School @relation(fields: [schoolId], references: [id])
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  @@unique([userId, schoolId, roleId])
+  @@index([schoolId, status])
+  @@map("memberships")
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  tokenHash  String    @unique
+  family     String    @db.Uuid // rotation family for reuse detection
+  deviceInfo String?
+  ip         String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([family])
+  @@map("refresh_tokens")
+}
+
+// ---------------------------------------------------------------- people
+
+model Student {
+  id          String  @id @default(uuid()) @db.Uuid
+  schoolId    String  @db.Uuid
+  userId      String? @db.Uuid // portal account (Student role)
+  matricule   String // "AF-1024"
+  firstName   String
+  lastName    String
+  email       String?
+  phone       String?
+  parentPhone String?
+  level       String // "1AS" | "2AS" | "3AS" — free per school
+  color       String  @default("#6366f1")
+  joinedAt    DateTime @default(now()) @db.Date
+  notes       String?
+
+  // transactional rollups for list/dashboard screens
+  paymentStatus StudentPaymentStatus @default(OK)
+  monthlyTotal  Decimal              @default(0) @db.Decimal(12, 2)
+  paidThisMonth Decimal              @default(0) @db.Decimal(12, 2)
+  outstanding   Decimal              @default(0) @db.Decimal(12, 2)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school            School             @relation(fields: [schoolId], references: [id])
+  user              User?              @relation(fields: [userId], references: [id])
+  guardians         StudentGuardian[]
+  enrollments       Enrollment[]
+  invoices          Invoice[]
+  payments          Payment[]
+  attendanceRecords AttendanceRecord[]
+  reminders         PaymentReminder[]
+
+  @@unique([schoolId, matricule])
+  @@index([schoolId, paymentStatus])
+  @@index([schoolId, level])
+  @@index([schoolId, lastName, firstName])
+  @@map("students")
+}
+
+model Guardian {
+  id        String  @id @default(uuid()) @db.Uuid
+  schoolId  String  @db.Uuid
+  userId    String? @db.Uuid // portal account (Parent role)
+  firstName String
+  lastName  String
+  phone     String
+  email     String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school    School            @relation(fields: [schoolId], references: [id])
+  user      User?             @relation(fields: [userId], references: [id])
+  students  StudentGuardian[]
+  reminders PaymentReminder[]
+
+  @@index([schoolId, phone])
+  @@map("guardians")
+}
+
+model StudentGuardian {
+  id           String  @id @default(uuid()) @db.Uuid
+  studentId    String  @db.Uuid
+  guardianId   String  @db.Uuid
+  relationship String? // père, mère, tuteur…
+  isPrimary    Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  student  Student  @relation(fields: [studentId], references: [id])
+  guardian Guardian @relation(fields: [guardianId], references: [id])
+
+  @@unique([studentId, guardianId])
+  @@map("student_guardians")
+}
+
+model Teacher {
+  id             String        @id @default(uuid()) @db.Uuid
+  schoolId       String        @db.Uuid
+  userId         String?       @db.Uuid // portal account (Teacher role)
+  title          String? // M. | Mme | Dr. | Pr.
+  firstName      String
+  lastName       String
+  specialty      String?
+  ratePerSession Decimal       @default(0) @db.Decimal(12, 2) // legacy; pay is now a revenue share
+  revenueSharePct Decimal      @default(0) @db.Decimal(5, 2) // % of revenue collected from the subjects this teacher heads
+  status         TeacherStatus @default(AVAILABLE)
+  weeklyHours    Int           @default(0)
+  phone          String?
+  email          String?
+  color          String        @default("#6366f1")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school         School         @relation(fields: [schoolId], references: [id])
+  user           User?          @relation(fields: [userId], references: [id])
+  subjects       Subject[]      @relation("SubjectHeadTeacher")
+  scheduleSlots  ScheduleSlot[]
+  classSessions  ClassSession[]
+  payrollEntries PayrollEntry[]
+
+  @@index([schoolId, status])
+  @@map("teachers")
+}
+
+// ---------------------------------------------------------------- academics
+
+model Subject {
+  id            String  @id @default(uuid()) @db.Uuid
+  schoolId      String  @db.Uuid
+  name          String
+  code          String // "MAT"
+  color         String  @default("#6366f1")
+  icon          String?
+  monthlyFee    Decimal @db.Decimal(12, 2)
+  levelLabel    String? // "Tous niveaux", "2AS · 3AS"
+  headTeacherId String? @db.Uuid
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school      School   @relation(fields: [schoolId], references: [id])
+  headTeacher Teacher? @relation("SubjectHeadTeacher", fields: [headTeacherId], references: [id])
+  groups      Group[]
+
+  @@unique([schoolId, code])
+  @@index([schoolId])
+  @@map("subjects")
+}
+
+model Group {
+  id              String   @id @default(uuid()) @db.Uuid
+  schoolId        String   @db.Uuid
+  subjectId       String   @db.Uuid
+  name            String // "M1"
+  sessionsPerWeek Int      @default(2)
+  capacity        Int?
+  monthlyFee      Decimal? @db.Decimal(12, 2) // NULL ⇒ inherit subject fee
+  defaultRoomId   String?  @db.Uuid
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school        School         @relation(fields: [schoolId], references: [id])
+  subject       Subject        @relation(fields: [subjectId], references: [id])
+  defaultRoom   Room?          @relation(fields: [defaultRoomId], references: [id])
+  enrollments   Enrollment[]
+  scheduleSlots ScheduleSlot[]
+  classSessions ClassSession[]
+
+  @@unique([subjectId, name])
+  @@index([schoolId])
+  @@map("groups")
+}
+
+model Room {
+  id        String     @id @default(uuid()) @db.Uuid
+  schoolId  String     @db.Uuid
+  code      String // "A101", "Lab-A"
+  type      RoomType   @default(CLASSROOM)
+  capacity  Int
+  status    RoomStatus @default(AVAILABLE)
+  equipment String[]   @default([])
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school        School         @relation(fields: [schoolId], references: [id])
+  groups        Group[]
+  scheduleSlots ScheduleSlot[]
+  classSessions ClassSession[]
+
+  @@unique([schoolId, code])
+  @@index([schoolId, status])
+  @@map("rooms")
+}
+
+model Enrollment {
+  id                String           @id @default(uuid()) @db.Uuid
+  schoolId          String           @db.Uuid
+  studentId         String           @db.Uuid
+  groupId           String           @db.Uuid
+  status            EnrollmentStatus @default(ACTIVE)
+  monthlyFee        Decimal          @db.Decimal(12, 2) // snapshot at enrollment
+  sessionsRemaining Int              @default(0) // session-credit balance
+  enrolledAt        DateTime         @default(now()) @db.Date
+  withdrawnAt       DateTime?        @db.Date
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school            School             @relation(fields: [schoolId], references: [id])
+  student           Student            @relation(fields: [studentId], references: [id])
+  group             Group              @relation(fields: [groupId], references: [id])
+  invoiceLines      InvoiceLine[]
+  payments          Payment[]
+  attendanceRecords AttendanceRecord[]
+
+  // partial unique (studentId, groupId) WHERE status='ACTIVE' AND deletedAt IS NULL → SQL migration
+  @@index([schoolId, status])
+  @@index([studentId])
+  @@index([groupId, status])
+  @@map("enrollments")
+}
+
+// ---------------------------------------------------------------- scheduling & attendance
+
+model ScheduleSlot {
+  id          String  @id @default(uuid()) @db.Uuid
+  schoolId    String  @db.Uuid
+  groupId     String  @db.Uuid
+  teacherId   String  @db.Uuid
+  roomId      String  @db.Uuid
+  dayOfWeek   Int // 0=Sunday … 6=Saturday
+  startMin    Int // minutes since midnight
+  endMin      Int
+  hasConflict Boolean @default(false) // maintained by conflict detector
+  isSupplementary Boolean @default(false) // séance supplémentaire (extra/make-up session)
+  date        DateTime? @db.Date // exact date of a one-off supplementary séance; null = recurring weekly
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school        School         @relation(fields: [schoolId], references: [id])
+  group         Group          @relation(fields: [groupId], references: [id])
+  teacher       Teacher        @relation(fields: [teacherId], references: [id])
+  room          Room           @relation(fields: [roomId], references: [id])
+  classSessions ClassSession[]
+
+  @@index([schoolId, dayOfWeek])
+  @@index([roomId, dayOfWeek])
+  @@index([teacherId, dayOfWeek])
+  @@map("schedule_slots")
+}
+
+model ClassSession {
+  id        String        @id @default(uuid()) @db.Uuid
+  schoolId  String        @db.Uuid
+  slotId    String?       @db.Uuid // NULL for extra sessions ("séance supplémentaire")
+  groupId   String        @db.Uuid
+  teacherId String        @db.Uuid
+  roomId    String        @db.Uuid
+  date      DateTime      @db.Date
+  startMin  Int
+  endMin    Int
+  status    SessionStatus @default(SCHEDULED)
+  isExtra   Boolean       @default(false)
+
+  // attendance rollups
+  presentCount Int @default(0)
+  totalCount   Int @default(0)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school            School             @relation(fields: [schoolId], references: [id])
+  slot              ScheduleSlot?      @relation(fields: [slotId], references: [id])
+  group             Group              @relation(fields: [groupId], references: [id])
+  teacher           Teacher            @relation(fields: [teacherId], references: [id])
+  room              Room               @relation(fields: [roomId], references: [id])
+  attendanceRecords AttendanceRecord[]
+
+  @@unique([slotId, date])
+  @@index([schoolId, date])
+  @@index([teacherId, date])
+  @@index([groupId, date])
+  @@map("class_sessions")
+}
+
+model AttendanceRecord {
+  id             String           @id @default(uuid()) @db.Uuid
+  schoolId       String           @db.Uuid
+  sessionId      String           @db.Uuid
+  studentId      String           @db.Uuid
+  enrollmentId   String           @db.Uuid
+  status         AttendanceStatus
+  note           String?
+  creditConsumed Boolean          @default(false)
+  markedById     String?          @db.Uuid
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school     School       @relation(fields: [schoolId], references: [id])
+  session    ClassSession @relation(fields: [sessionId], references: [id])
+  student    Student      @relation(fields: [studentId], references: [id])
+  enrollment Enrollment   @relation(fields: [enrollmentId], references: [id])
+
+  @@unique([sessionId, studentId])
+  @@index([studentId, createdAt])
+  @@index([schoolId, status])
+  @@map("attendance_records")
+}
+
+// ---------------------------------------------------------------- finance
+
+model Invoice {
+  id          String        @id @default(uuid()) @db.Uuid
+  schoolId    String        @db.Uuid
+  studentId   String        @db.Uuid
+  number      String // "INV-2026-06-0042"
+  periodYear  Int
+  periodMonth Int // 1-12
+  totalAmount Decimal       @db.Decimal(12, 2)
+  paidAmount  Decimal       @default(0) @db.Decimal(12, 2)
+  status      InvoiceStatus @default(ISSUED)
+  dueDate     DateTime?     @db.Date
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school   School        @relation(fields: [schoolId], references: [id])
+  student  Student       @relation(fields: [studentId], references: [id])
+  lines    InvoiceLine[]
+  payments Payment[]
+
+  @@unique([schoolId, number])
+  @@unique([studentId, periodYear, periodMonth])
+  @@index([schoolId, status, periodYear, periodMonth])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id           String  @id @default(uuid()) @db.Uuid
+  invoiceId    String  @db.Uuid
+  enrollmentId String? @db.Uuid
+  description  String
+  amount       Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  invoice    Invoice     @relation(fields: [invoiceId], references: [id])
+  enrollment Enrollment? @relation(fields: [enrollmentId], references: [id])
+
+  @@index([invoiceId])
+  @@map("invoice_lines")
+}
+
+model Payment {
+  id               String        @id @default(uuid()) @db.Uuid
+  schoolId         String        @db.Uuid
+  studentId        String        @db.Uuid
+  invoiceId        String?       @db.Uuid
+  enrollmentId     String?       @db.Uuid // payment targeted at one subject/group
+  amount           Decimal       @db.Decimal(12, 2)
+  method           PaymentMethod
+  status           PaymentStatus @default(COMPLETED)
+  reference        String? // cheque no, transfer ref…
+  receiptNumber    String // "REC-2026-000128"
+  sessionsCredited Int           @default(0)
+  paidAt           DateTime      @default(now())
+  receivedById     String?       @db.Uuid
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school     School      @relation(fields: [schoolId], references: [id])
+  student    Student     @relation(fields: [studentId], references: [id])
+  invoice    Invoice?    @relation(fields: [invoiceId], references: [id])
+  enrollment Enrollment? @relation(fields: [enrollmentId], references: [id])
+
+  @@unique([schoolId, receiptNumber])
+  @@index([schoolId, paidAt])
+  @@index([studentId, paidAt])
+  @@map("payments")
+}
+
+model PayrollEntry {
+  id             String        @id @default(uuid()) @db.Uuid
+  schoolId       String        @db.Uuid
+  teacherId      String        @db.Uuid
+  periodYear     Int
+  periodMonth    Int
+  sessionsCount  Int           @default(0)
+  ratePerSession Decimal       @default(0) @db.Decimal(12, 2) // legacy
+  coefficient    Decimal       @default(1.5) @db.Decimal(6, 3) // legacy
+  revenueBase    Decimal       @default(0) @db.Decimal(12, 2) // revenue collected this period from the teacher's subjects
+  revenueSharePct Decimal      @default(0) @db.Decimal(5, 2) // share applied to revenueBase
+  grossAmount    Decimal       @db.Decimal(12, 2)
+  status         PayrollStatus @default(PENDING)
+  paidAt         DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school  School  @relation(fields: [schoolId], references: [id])
+  teacher Teacher @relation(fields: [teacherId], references: [id])
+
+  @@unique([teacherId, periodYear, periodMonth])
+  @@index([schoolId, periodYear, periodMonth])
+  @@map("payroll_entries")
+}
+
+model PaymentReminder {
+  id            String          @id @default(uuid()) @db.Uuid
+  schoolId      String          @db.Uuid
+  studentId     String          @db.Uuid
+  guardianId    String?         @db.Uuid
+  channel       ReminderChannel @default(SMS)
+  message       String
+  status        ReminderStatus  @default(QUEUED)
+  sentAt        DateTime?
+  failReason    String?
+  triggeredById String?         @db.Uuid
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school   School    @relation(fields: [schoolId], references: [id])
+  student  Student   @relation(fields: [studentId], references: [id])
+  guardian Guardian? @relation(fields: [guardianId], references: [id])
+
+  @@index([schoolId, status])
+  @@index([studentId])
+  @@map("payment_reminders")
+}
+
+// ---------------------------------------------------------------- platform
+
+model Notification {
+  id         String           @id @default(uuid()) @db.Uuid
+  schoolId   String           @db.Uuid
+  userId     String?          @db.Uuid // NULL = visible to whole school staff
+  type       String // "payment.received", "schedule.conflict"…
+  tone       NotificationTone @default(INFO)
+  icon       String?
+  title      String
+  body       String
+  entityType String? // deep-link target
+  entityId   String?          @db.Uuid
+  readAt     DateTime?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school School @relation(fields: [schoolId], references: [id])
+
+  @@index([schoolId, userId, readAt])
+  @@index([schoolId, createdAt])
+  @@map("notifications")
+}
+
+model UserNotificationSetting {
+  id               String  @id @default(uuid()) @db.Uuid
+  userId           String  @db.Uuid
+  schoolId         String  @db.Uuid
+  general          Boolean @default(true)
+  attendanceAlerts Boolean @default(true)
+  paymentReminders Boolean @default(true)
+  weeklyReport     Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  user   User   @relation(fields: [userId], references: [id])
+  school School @relation(fields: [schoolId], references: [id])
+
+  @@unique([userId, schoolId])
+  @@map("user_notification_settings")
+}
+
+model AuditLog {
+  id         String  @id @default(uuid()) @db.Uuid
+  schoolId   String  @db.Uuid
+  actorId    String? @db.Uuid
+  action     String // "student.create", "payment.record", "auth.login"…
+  entityType String
+  entityId   String? @db.Uuid
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school School @relation(fields: [schoolId], references: [id])
+
+  @@index([schoolId, createdAt])
+  @@index([schoolId, entityType, entityId])
+  @@index([actorId])
+  @@map("audit_logs")
+}
+
+model SavedView {
+  id        String  @id @default(uuid()) @db.Uuid
+  schoolId  String  @db.Uuid
+  userId    String  @db.Uuid
+  screen    String // "students", "finance"…
+  name      String
+  icon      String?
+  filters   Json
+  sortOrder Int     @default(0)
+  isShared  Boolean @default(false)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+  createdBy String?   @db.Uuid
+  updatedBy String?   @db.Uuid
+
+  school School @relation(fields: [schoolId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@unique([userId, schoolId, screen, name])
+  @@map("saved_views")
+}
